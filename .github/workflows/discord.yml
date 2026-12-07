@@ -1,0 +1,294 @@
+name: Crawn Discord Monitor
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "**"
+  create:
+  delete:
+
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+      - closed
+      - ready_for_review
+      - converted_to_draft
+      - assigned
+      - unassigned
+      - labeled
+      - unlabeled
+      - locked
+      - unlocked
+      - review_requested
+      - review_request_removed
+      - milestoned
+      - demilestoned
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+
+  issues:
+    types:
+      - opened
+      - edited
+      - closed
+      - reopened
+      - assigned
+      - unassigned
+      - labeled
+      - unlabeled
+      - deleted
+      - transferred
+      - locked
+      - unlocked
+      - milestoned
+      - demilestoned
+  issue_comment:
+    types: [created, edited, deleted]
+
+  release:
+    types: [published, edited, deleted]
+  fork:
+  watch:
+    types: [started]
+
+  discussion:
+    types:
+      - created
+      - edited
+      - deleted
+      - transferred
+      - pinned
+      - unpinned
+      - labeled
+      - unlabeled
+      - locked
+      - unlocked
+      - category_changed
+      - answered
+      - unanswered
+  discussion_comment:
+    types: [created, edited, deleted]
+
+  workflow_run:
+    workflows:
+      - "Build & Release"
+    types: [completed]
+
+  workflow_dispatch:
+  member:
+    types: [added, edited, deleted]
+  public:
+  milestone:
+    types: [created, opened, edited, closed, deleted]
+  label:
+    types: [created, edited, deleted]
+  branch_protection_rule:
+    types: [created, edited, deleted]
+  deployment:
+  deployment_status:
+  repository_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  NODE_VERSION: '22.14.0'
+  BUN_VERSION: '1.4.2'
+
+jobs:
+  build:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Unit tests
+        run: bun run test
+
+      - name: Build
+        run: bun run build
+
+  notify:
+    name: Send Discord Notification
+    needs: [build]
+    if: >-
+      always() &&
+      !github.event.deleted &&
+      (
+        (
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          needs.build.result == 'success'
+        ) ||
+        github.event_name != 'push' ||
+        github.ref != 'refs/heads/main'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check out full history for push analysis
+        if: github.event_name == 'push'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out trusted default-branch notifier
+        if: github.event_name != 'push'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate notifier and run unit tests
+        run: |
+          python -m py_compile .github/scripts/discord_notify.py
+          if [ -d .github/scripts/tests ]; then
+            python -m unittest discover -s .github/scripts/tests -p 'test_*.py' -v
+          else
+            echo "::warning::Notifier tests were not found in this branch; syntax check passed, skipping unit tests."
+          fi
+
+      - name: Send notification
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          CRAWN_BUILD_RESULT: ${{ needs.build.result }}
+        run: python .github/scripts/discord_notify.py
+
+  notify-release:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.name == 'Build & Release' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send release notification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TAG_HINT: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${DISCORD_WEBHOOK_URL:-}" ]; then
+            echo "::warning::DISCORD_WEBHOOK_URL is not configured; release notification skipped."
+            exit 0
+          fi
+
+          if ! [[ "$DISCORD_WEBHOOK_URL" =~ ^https://(ptb\.|canary\.)?discord(app)?\.com/api/(v[0-9]+/)?webhooks/[0-9]+/[A-Za-z0-9_-]+/?(\?.*)?$ ]]; then
+            echo "::error::DISCORD_WEBHOOK_URL is not a valid Discord webhook URL."
+            exit 1
+          fi
+
+          TAG="${TAG_HINT:-}"
+          RELEASE_FILE="release.json"
+          RELEASE_FOUND="false"
+
+          if [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$ ]] && [[ "$TAG" != *".."* ]] && \
+            gh release view "$TAG" \
+              --json tagName,name,url,body,isDraft,isPrerelease,publishedAt,targetCommitish \
+              > "$RELEASE_FILE" 2>/dev/null; then
+            TAG_SHA="$(gh api "repos/${GH_REPO}/commits/${TAG}" --jq '.sha' 2>/dev/null || true)"
+            if [ -z "$HEAD_SHA" ] || [ "$TAG_SHA" = "$HEAD_SHA" ]; then
+              RELEASE_FOUND="true"
+            fi
+          fi
+
+          if [ "$RELEASE_FOUND" != "true" ]; then
+            TAG=""
+            CANDIDATES="$(gh release list --limit 100 --json tagName,isDraft \
+              --jq '.[] | select(.isDraft == false) | .tagName' 2>/dev/null || true)"
+            while IFS= read -r candidate; do
+              [[ "$candidate" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$ ]] || continue
+              [[ "$candidate" != *".."* ]] || continue
+              candidate_sha="$(gh api "repos/${GH_REPO}/commits/${candidate}" --jq '.sha' 2>/dev/null || true)"
+              if [ -n "$HEAD_SHA" ] && [ "$candidate_sha" = "$HEAD_SHA" ]; then
+                TAG="$candidate"
+                break
+              fi
+            done <<< "$CANDIDATES"
+
+            if [ -z "$TAG" ]; then
+              echo "No published release matches this successful Build & Release run; skipping."
+              exit 0
+            fi
+
+            gh release view "$TAG" \
+              --json tagName,name,url,body,isDraft,isPrerelease,publishedAt,targetCommitish \
+              > "$RELEASE_FILE"
+          fi
+
+          if [ "$(jq -r '.isDraft // false' "$RELEASE_FILE")" = "true" ]; then
+            echo "Release is a draft; skipping."
+            exit 0
+          fi
+
+          jq --arg repo "$GH_REPO" --arg releases "$GITHUB_SERVER_URL/$GH_REPO/releases" '
+            def trunc($n): if length > $n then .[0:$n - 1] + "…" else . end;
+            ((.name | select(. != null and . != "")) // .tagName) as $title
+            | . as $r
+            | {
+                username: "Crawnline Chess",
+                allowed_mentions: {parse: []},
+                embeds: [{
+                  title: ("\(if $r.isPrerelease then "New pre-release" else "New release" end): \($title)" | trunc(256)),
+                  url: $r.url,
+                  description: (($r.body // "") | if . == "" then "No release notes provided." else trunc(3500) end),
+                  color: (if $r.isPrerelease then 16705372 else 5763719 end),
+                  fields: [
+                    {name: "Tag", value: ("`" + $r.tagName + "`"), inline: true},
+                    {name: "Target", value: ("`" + ($r.targetCommitish // "unknown") + "`"), inline: true},
+                    {name: "Links", value: "[Open release](\($r.url)) • [All releases](\($releases))", inline: false}
+                  ],
+                  timestamp: ($r.publishedAt // now | tostring),
+                  footer: {text: $repo}
+                }]
+              }
+          ' "$RELEASE_FILE" > payload.json
+
+          jq -e . payload.json > /dev/null
+          curl --fail --silent --show-error \
+            --retry 3 --retry-delay 2 --retry-max-time 30 --max-time 25 \
+            -H "Content-Type: application/json" \
+            --data-binary @payload.json \
+            "$DISCORD_WEBHOOK_URL"

@@ -49,6 +49,11 @@ import {
   type Chess960CastlingRights,
 } from './game/chess960';
 import { detectOpening, MAX_OPENING_PLIES } from './game/openings';
+import {
+  loadUnlockedOpeningBookMap,
+  recordUnlockedOpeningsFromMoves,
+  type PersistedOpeningUnlock,
+} from './game/openingBook';
 import { getGameOverModalDelayMs, type BoardOutcomeInput } from './game/moveAnimation';
 import { playChessSound, type ChessSoundType } from './utils/sound';
 import { resolveMoveSoundKind } from './utils/soundConfig';
@@ -167,8 +172,12 @@ export default function App() {
     autostartFlag ? null : loadActiveMatch(undefined, null)
   );
   const [resumePromptDismissedForId, setResumePromptDismissedForId] = useState<string | null>(null);
+  const [persistedOpeningUnlocks, setPersistedOpeningUnlocks] = useState<
+    Record<string, PersistedOpeningUnlock>
+  >(() => loadUnlockedOpeningBookMap(undefined, null));
 
   useEffect(() => {
+    setPersistedOpeningUnlocks(loadUnlockedOpeningBookMap(undefined, activeUid));
     if (autostartFlag) return;
     const loaded = loadActiveMatch(undefined, activeUid);
     setSavedActiveMatch(loaded);
@@ -319,6 +328,21 @@ export default function App() {
       ? detectOpening(movesRef.current.slice(0, MAX_OPENING_PLIES).map((m) => m.san))
       : null;
   }, [historyVersion, activeVariant]);
+
+  useEffect(() => {
+    if (
+      (activeMode !== 'stockfish' && activeMode !== 'local') ||
+      activeVariant !== 'standard' ||
+      moves.length === 0
+    ) {
+      return;
+    }
+    const sanList = moves.slice(0, MAX_OPENING_PLIES).map((m) => m.san);
+    const { map, newlyUnlocked } = recordUnlockedOpeningsFromMoves(sanList, undefined, activeUid);
+    if (newlyUnlocked.length > 0) {
+      setPersistedOpeningUnlocks(map);
+    }
+  }, [moves, activeMode, activeVariant, activeUid]);
 
   const material = useMemo(() => {
     void historyVersion;
@@ -1544,6 +1568,7 @@ export default function App() {
             savedActiveMatch={savedActiveMatch}
             onResumeSavedMatch={handleResumeSavedMatch}
             onDiscardSavedMatch={handleDiscardSavedMatch}
+            persistedOpeningUnlocks={persistedOpeningUnlocks}
           />
           {showResumeSavedMatchModal && savedActiveMatch && (
             <ResumeSavedMatchModal

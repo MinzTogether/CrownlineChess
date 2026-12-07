@@ -15,9 +15,9 @@ import urllib.request
 from datetime import datetime, timezone
 
 VERSION = "3.0.2"
-BOT_NAME = "Crownline Chess Notifier"
-OWN_WORKFLOW_NAME = "Crown Discord Monitor"
-RELEASES_URL = "https://github.com/MinzTogether/CrownlineChess/releases"
+BOT_NAME = "Crawnline Chess Notifier"
+OWN_WORKFLOW_NAME = "Crawn Discord Monitor"
+RELEASES_URL = "https://github.com/MinzTogether/Crawnline-Chess/releases"
 
 EMBED_TOTAL_LIMIT = 5800
 MAX_FIELDS = 24
@@ -645,7 +645,7 @@ def skip_reason(event_name, event, env):
         if event.get("created"):
             return "Skipping initial ref push: the create event reports this ref change."
         if event.get("ref") == "refs/heads/main":
-            build_result = (env.get("CROWN_BUILD_RESULT") or "").lower()
+            build_result = (env.get("CRAWN_BUILD_RESULT") or "").lower()
             if build_result != "success":
                 result = build_result or "unknown"
                 return ("Skipping main push notification: successful validation/build is required "
@@ -683,7 +683,7 @@ def build_payload(event_name, event, env):
     fields = list(n.fields)
     fields.append({
         "name": "📦 Releases",
-        "value": f"[View all CrownlineChess releases]({RELEASES_URL})",
+        "value": f"[View all Crawnline Chess releases]({RELEASES_URL})",
         "inline": False,
     })
 
@@ -748,7 +748,7 @@ def fallback_payload(event_name, env, reason):
             "footer": {"text": f"{BOT_NAME} • {event_name}"},
             "fields": [{
                 "name": "📦 Releases",
-                "value": f"[View all CrownlineChess releases]({RELEASES_URL})",
+                "value": f"[View all Crawnline Chess releases]({RELEASES_URL})",
                 "inline": False,
             }],
         }],

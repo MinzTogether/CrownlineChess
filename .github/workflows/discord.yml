@@ -1,4 +1,4 @@
-name: Crown Discord Monitor
+name: Crawn Discord Monitor
 
 on:
   push:
@@ -189,7 +189,7 @@ jobs:
       - name: Send notification
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          CROWN_BUILD_RESULT: ${{ needs.build.result }}
+          CRAWN_BUILD_RESULT: ${{ needs.build.result }}
         run: python .github/scripts/discord_notify.py
 
   notify-release:
@@ -268,7 +268,7 @@ jobs:
             ((.name | select(. != null and . != "")) // .tagName) as $title
             | . as $r
             | {
-                username: "CrownlineChess",
+                username: "Crawnline Chess",
                 allowed_mentions: {parse: []},
                 embeds: [{
                   title: ("\(if $r.isPrerelease then "New pre-release" else "New release" end): \($title)" | trunc(256)),
